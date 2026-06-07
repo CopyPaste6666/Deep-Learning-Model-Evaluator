@@ -1,0 +1,17 @@
+fastapi
+uvicorn
+python-multipart
+scikit-learn
+pandas
+numpy
+fairlearn
+shap
+lime
+fpdf
+torch
+torchvision
+opencv-python
+matplotlib
+seaborn
+pillow
+scikit-image
