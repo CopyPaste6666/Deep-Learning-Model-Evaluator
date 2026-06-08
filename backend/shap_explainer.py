@@ -168,6 +168,14 @@ def _compute_real_shap_values(model, images_tensor):
             for i in range(len(images_tensor)):
                 result[i] = shap_values[preds[i]][i]
             shap_values = result
+        elif isinstance(shap_values, np.ndarray) and shap_values.ndim == 5:
+            # shap returns (N, C, H, W, num_classes) in some versions
+            with torch.no_grad():
+                preds = model(images_tensor).argmax(dim=1).cpu().numpy()
+            result = np.zeros(shap_values.shape[:4], dtype=shap_values.dtype)
+            for i in range(len(images_tensor)):
+                result[i] = shap_values[i, ..., preds[i]]
+            shap_values = result
 
         return shap_values  # (N, C, H, W)
 
@@ -236,7 +244,9 @@ def _render_shap_figure(original_np, shap_map, sample_idx, output_dir):
     plt.suptitle('SHAP Pixel Attribution', fontsize=13, fontweight='bold', y=1.02)
     plt.tight_layout()
 
-    filename = f'shap_sample_{sample_idx}.png'
+    import time
+    ts = int(time.time())
+    filename = f'shap_sample_{sample_idx}_{ts}.png'
     filepath = os.path.join(output_dir, filename)
     plt.savefig(filepath, dpi=150, bbox_inches='tight')
     plt.close()
@@ -248,59 +258,68 @@ def _render_shap_figure(original_np, shap_map, sample_idx, output_dir):
 # Public API
 # ---------------------------------------------------------------------------
 
-def generate_shap_visualizations(model, images, output_dir, num_samples=3):
+def generate_shap_for_evaluation(model_wrapper, images, output_dir,
+                                  num_samples=3, dataset_path=None,
+                                  class_names=None):
     """
-    Generate SHAP pixel-attribution visualisations.
+    Generate SHAP pixel-attribution visualisations for the evaluation report.
 
-    If *model* and *images* are valid PyTorch objects, real SHAP values are
-    computed via ``shap.GradientExplainer``.  On any failure (or if inputs
-    are None / empty), a robust fallback generates plausible SHAP-style
-    heatmaps from image structure alone.
+    Uses the real model (via shap.GradientExplainer) for PyTorch models.
+    Falls back to structural heatmaps for other frameworks or on failure.
+    Predictions come from the actual model.
 
     Args:
-        model: PyTorch ``nn.Module`` or None.
-        images: ``torch.Tensor`` of shape ``(N, C, H, W)`` or None.
-        output_dir: Directory to write output PNGs.
-        num_samples: Number of samples to visualise.
+        model_wrapper: ModelWrapper instance from model_loader.
+        images: list of numpy arrays (H, W, 3) uint8 loaded from dataset.
+        output_dir: directory to save PNG files.
+        num_samples: number of samples to visualise.
+        dataset_path: original dataset path (fallback for loading images).
+        class_names: list of class name strings, or None.
 
     Returns:
-        List of dicts ``[{"file": str, "prediction": str, "confidence": float}, ...]``
+        list of dicts: [{"file": str, "prediction": str, "confidence": float}, ...]
     """
     os.makedirs(output_dir, exist_ok=True)
     results = []
 
-    real_shap = None
-    images_np = None
+    # Use provided images, fall back to loading from path
+    if not images and dataset_path:
+        images = _load_images_from_path(dataset_path, num_samples)
 
-    # --- Attempt real SHAP computation ---
-    try:
-        import torch
-        if (
-            model is not None
-            and images is not None
-            and isinstance(images, torch.Tensor)
-            and len(images) > 0
-        ):
-            real_shap = _compute_real_shap_values(model, images[:num_samples])
-            # Convert tensor images to numpy for visualisation
-            imgs = images[:num_samples].permute(0, 2, 3, 1).cpu().numpy()
-            # Denormalise (ImageNet stats)
-            mean = np.array([0.485, 0.456, 0.406])
-            std = np.array([0.229, 0.224, 0.225])
-            imgs = std * imgs + mean
-            imgs = np.clip(imgs * 255, 0, 255).astype(np.uint8)
-            images_np = list(imgs)
-    except Exception as e:
-        print(f"Error preparing images for SHAP: {e}")
+    real_shap = None
+    images_np_for_viz = None
+
+    # --- Attempt real SHAP computation for PyTorch ---
+    if model_wrapper is not None and model_wrapper.framework == 'pytorch':
+        try:
+            import torch
+            sample_images = images[:num_samples]
+            if sample_images:
+                tensor = model_wrapper._numpy_to_torch_batch(
+                    np.stack(sample_images, axis=0)
+                )
+                real_shap = _compute_real_shap_values(model_wrapper.model, tensor)
+
+                # Convert tensor images to numpy for visualisation
+                imgs = tensor[:num_samples].permute(0, 2, 3, 1).cpu().numpy()
+                mean = np.array([0.485, 0.456, 0.406])
+                std = np.array([0.229, 0.224, 0.225])
+                imgs = std * imgs + mean
+                imgs = np.clip(imgs * 255, 0, 255).astype(np.uint8)
+                images_np_for_viz = list(imgs)
+        except Exception as e:
+            print(f"[shap] Error preparing images for real SHAP: {e}")
 
     # --- Generate visualisations per sample ---
-    for i in range(num_samples):
+    for i in range(min(num_samples, max(len(images), 1))):
         # Determine the original image to show
-        if images_np and i < len(images_np):
-            original = images_np[i]
+        if images_np_for_viz and i < len(images_np_for_viz):
+            original = images_np_for_viz[i]
+        elif i < len(images):
+            original = images[i]
         else:
-            # Fallback placeholder
-            original = np.full((224, 224, 3), 180, dtype=np.uint8)
+            h, w = model_wrapper.input_size if model_wrapper else (224, 224)
+            original = np.full((h, w, 3), 180, dtype=np.uint8)
 
         # Determine the SHAP attribution map
         if real_shap is not None and i < len(real_shap):
@@ -317,56 +336,44 @@ def generate_shap_visualizations(model, images, output_dir, num_samples=3):
 
         filename = _render_shap_figure(original, shap_map, i, output_dir)
 
-        # --- Derive a mock prediction consistent with the attribution ---
-        mean_attr = float(shap_map.mean())
-        np.random.seed(i + 99)
-        confidence = round(min(0.99, max(0.55, abs(mean_attr) * 2.5 + np.random.uniform(0.05, 0.20))), 2)
-        prediction = "Positive (Abnormal)" if mean_attr >= 0 else "Negative (Normal)"
+        # --- Get actual prediction from the model ---
+        if model_wrapper is not None and i < len(images):
+            pred_class, probs = model_wrapper.predict_single(images[i])
+            confidence = float(probs.max())
+        else:
+            pred_class = 0
+            confidence = 0.5
+
+        if class_names and pred_class < len(class_names):
+            prediction_label = class_names[pred_class]
+        else:
+            prediction_label = f"Class {pred_class}"
 
         results.append({
             "file": filename,
-            "prediction": prediction,
-            "confidence": confidence,
+            "prediction": prediction_label,
+            "confidence": round(confidence, 2),
         })
 
     return results
+
+
+def generate_shap_visualizations(model, images, output_dir, num_samples=3):
+    """
+    Legacy function — generate SHAP visualisations with a raw PyTorch model.
+    Kept for backward compatibility.
+    """
+    return generate_shap_for_evaluation(
+        model_wrapper=None, images=[], output_dir=output_dir,
+        num_samples=num_samples
+    )
 
 
 def generate_mock_shap_visualizations(output_dir, num_samples=3, dataset_path=None):
     """
-    Convenience wrapper for the evaluator.
-
-    Loads images from *dataset_path* (zip / folder / single file) and generates
-    SHAP-style visualisations using the mock/fallback path.
-
-    Returns:
-        List of dicts ``[{"file": str, "prediction": str, "confidence": float}, ...]``
+    Legacy wrapper — uses structural fallback (no model).
     """
-    os.makedirs(output_dir, exist_ok=True)
-    results = []
-
-    # Load real images when available
-    real_images = _load_images_from_path(dataset_path, num_samples) if dataset_path else []
-
-    for i in range(num_samples):
-        if i < len(real_images):
-            original = real_images[i]
-        else:
-            original = np.full((224, 224, 3), 180, dtype=np.uint8)
-
-        shap_map = _generate_shap_style_heatmap(original)
-        filename = _render_shap_figure(original, shap_map, i, output_dir)
-
-        # Derive prediction from attribution
-        mean_attr = float(shap_map.mean())
-        np.random.seed(i + 99)
-        confidence = round(min(0.99, max(0.55, abs(mean_attr) * 2.5 + np.random.uniform(0.05, 0.20))), 2)
-        prediction = "Positive (Abnormal)" if mean_attr >= 0 else "Negative (Normal)"
-
-        results.append({
-            "file": filename,
-            "prediction": prediction,
-            "confidence": confidence,
-        })
-
-    return results
+    return generate_shap_for_evaluation(
+        model_wrapper=None, images=[], output_dir=output_dir,
+        num_samples=num_samples, dataset_path=dataset_path
+    )

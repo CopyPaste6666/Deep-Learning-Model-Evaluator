@@ -2,6 +2,7 @@ import React from 'react';
 import GradCAMViewer from './GradCAMViewer';
 import TrustSafetyScore from './TrustSafetyScore';
 import MetricsDashboard from './MetricsDashboard';
+import SHAPViewer from './SHAPViewer';
 
 const ReportView = ({ results, onReset }) => {
     if (!results) return null;
@@ -137,8 +138,18 @@ const ReportView = ({ results, onReset }) => {
                 </div>
             )}
 
+            {/* SHAP Visualizations */}
+            {visualizations.shap_samples && visualizations.shap_samples.length > 0 && (
+                <div className="fade-in delay-4" style={{ marginBottom: '1.5rem' }}>
+                    <SHAPViewer 
+                        shapFiles={visualizations.shap_samples} 
+                        predictions={visualizations.shap_predictions}
+                    />
+                </div>
+            )}
+
             {/* Download Report */}
-            <div className="card fade-in delay-3" style={{ 
+            <div className="card fade-in delay-5" style={{ 
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',

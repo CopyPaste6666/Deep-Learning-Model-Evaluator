@@ -15,3 +15,5 @@ matplotlib
 seaborn
 pillow
 scikit-image
+tensorflow
+onnxruntime

@@ -24,3 +24,11 @@ backend/reports/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Documents, Zips, and Test Assets
+*.zip
+*.pdf
+*.docx
+test_assets/
+test_assets2/
+pneumonia_TI/

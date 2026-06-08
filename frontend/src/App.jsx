@@ -13,8 +13,6 @@ function App() {
           DlModEva
         </div>
         <div className="nav-links">
-          <span className="nav-link">Documentation</span>
-          <span className="nav-link">API Access</span>
           <button style={{ padding: '0.4rem 1rem', fontSize: '0.85rem' }}>
             Dashboard
           </button>

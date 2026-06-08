@@ -26,13 +26,14 @@ const UploadView = ({ onUploadSuccess }) => {
             });
 
             if (!response.ok) {
-                throw new Error('Upload failed');
+                const errData = await response.json().catch(() => ({}));
+                throw new Error(errData.detail || 'Upload failed');
             }
 
             const data = await response.json();
             onUploadSuccess(data.results);
         } catch (err) {
-            setError('Failed to securely connect to validation engine. Ensure local instance is running.');
+            setError(err.message || 'Failed to securely connect to validation engine. Ensure local instance is running.');
             console.error(err);
         } finally {
             setLoading(false);
